@@ -20,6 +20,14 @@ const WORKING_FOLDER_HEADER = "Working folder (reference only, for terms and nam
 
 export type ModelRef = { provider: string; id: string };
 
+/**
+ * True when the model always thinks and offers no "off" level: it reasons and
+ * its thinking level map explicitly disables "off".
+ */
+export function requiresThinking(model: { reasoning?: boolean; thinkingLevelMap?: { off?: string | null } }): boolean {
+  return model.reasoning === true && model.thinkingLevelMap?.off === null;
+}
+
 export type CleanupRequest = { systemPrompt: string; userText: string };
 
 /** Reference material that helps the model spell names and terms the way the user means them. */

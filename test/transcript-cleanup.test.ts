@@ -5,6 +5,7 @@ import {
   cleanTranscript,
   conversationContext,
   DEFAULT_CLEANUP_PROMPT,
+  requiresThinking,
   selectCleanupModel,
   type CleanupCompleter,
 } from "../src/transcript-cleanup.js";
@@ -157,4 +158,12 @@ test("a cancelled cleanup is skipped as cancelled", async () => {
   const pending = cleanTranscript({ model: "m", prompt: "P", transcript: "x", complete, signal: controller.signal });
   controller.abort();
   assert.deepEqual(await pending, { status: "skipped", reason: "cancelled", message: "cancelled" });
+});
+
+test("requiresThinking is true only for reasoning models that disable the off level", () => {
+  assert.equal(requiresThinking({ reasoning: true, thinkingLevelMap: { off: null } }), true);
+  assert.equal(requiresThinking({ reasoning: true, thinkingLevelMap: { off: "none" } }), false);
+  assert.equal(requiresThinking({ reasoning: true, thinkingLevelMap: {} }), false);
+  assert.equal(requiresThinking({ reasoning: true }), false);
+  assert.equal(requiresThinking({ reasoning: false, thinkingLevelMap: { off: null } }), false);
 });

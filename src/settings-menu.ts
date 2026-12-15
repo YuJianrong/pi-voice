@@ -29,7 +29,7 @@ import {
   type TranscriptionLanguage,
 } from "./settings.js";
 import { displayShortcut } from "./shortcut-core.js";
-import { DEFAULT_CLEANUP_PROMPT } from "./transcript-cleanup.js";
+import { DEFAULT_CLEANUP_PROMPT, requiresThinking } from "./transcript-cleanup.js";
 import { createShortcutPicker } from "./shortcuts.js";
 import {
   padToWidth,
@@ -368,8 +368,10 @@ async function chooseCleanupModel(
     },
     ...available.map((model) => ({
       value: keyOf(model.provider, model.id),
-      label: model.name ?? model.id,
-      description: keyOf(model.provider, model.id),
+      label: `${model.name ?? model.id}${requiresThinking(model) ? "  (thinking)" : ""}`,
+      description: requiresThinking(model)
+        ? `${keyOf(model.provider, model.id)} · always thinks, may be slower`
+        : keyOf(model.provider, model.id),
     })),
   ];
   const selected = await ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) =>
