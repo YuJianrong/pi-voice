@@ -6,7 +6,9 @@ import {
   conversationContext,
   createCleanupCompleter,
   DEFAULT_CLEANUP_PROMPT,
+  effectiveCleanupThinking,
   lowestThinkingLevel,
+  minimalThinkingLevel,
   requiresThinking,
   selectCleanupModel,
   type CleanupCompleter,
@@ -230,4 +232,123 @@ test("the cleanup completer requests the lowest level for a model that always th
   const signal = new AbortController().signal;
   await createCleanupCompleter(registry)({ reasoning: true, thinkingLevelMap: { off: null, minimal: null } }, REQUEST, { signal });
   assert.equal(calls[0]!.options.reasoning, "low");
+});
+
+test("the minimal level ignores whether the model can turn thinking off", () => {
+  assert.equal(minimalThinkingLevel({ reasoning: false }), undefined);
+  assert.equal(minimalThinkingLevel({ reasoning: true }), "minimal");
+  assert.equal(minimalThinkingLevel({ reasoning: true, thinkingLevelMap: { off: "none", minimal: null } }), "low");
+  assert.equal(minimalThinkingLevel({ reasoning: true, thinkingLevelMap: { off: null } }), "minimal");
+});
+
+type Reply = { error?: string; throws?: string };
+const THINKS = { provider: "p", id: "m", reasoning: true };
+
+/** A registry answering each call in turn; `levels` records the thinking level of every call. */
+function scriptedRegistry(replies: Reply[]) {
+  const levels: (string | undefined)[] = [];
+  const registry = {
+    streamSimple(_model: unknown, _request: unknown, options: { reasoning?: string }) {
+      levels.push(options.reasoning);
+      const reply = replies[levels.length - 1] ?? {};
+      return {
+        result: async () => {
+          if (reply.throws) throw new Error(reply.throws);
+          return reply.error
+            ? { content: [], stopReason: "error", errorMessage: reply.error }
+            : { content: [{ type: "text", text: "ok" }] };
+        },
+      };
+    },
+  };
+  return { registry, levels };
+}
+
+const SIGNAL = { signal: new AbortController().signal };
+
+test("a 400 when asking for no thinking is retried once at the lowest level", async () => {
+  const { registry, levels } = scriptedRegistry([{ error: "400 {\"message\":\"use between_tools\"}" }]);
+  const completion = await createCleanupCompleter(registry)(THINKS, REQUEST, SIGNAL);
+  assert.equal(completion.content[0]?.text, "ok");
+  assert.deepEqual(levels, [undefined, "minimal"]);
+});
+
+test("a 400 nested in the error body also counts, and a thrown 400 is retried", async () => {
+  const nested = scriptedRegistry([{ error: '{"error":{"code":"UPSTREAM","message":"{\\"code\\":400}"}}' }]);
+  await createCleanupCompleter(nested.registry)(THINKS, REQUEST, SIGNAL);
+  assert.deepEqual(nested.levels, [undefined, "minimal"]);
+
+  const thrown = scriptedRegistry([{ throws: "400: bad request" }]);
+  await createCleanupCompleter(thrown.registry)(THINKS, REQUEST, SIGNAL);
+  assert.deepEqual(thrown.levels, [undefined, "minimal"]);
+});
+
+test("errors other than 400 are not retried", async () => {
+  const { registry, levels } = scriptedRegistry([{ error: "503 overloaded" }]);
+  const completion = await createCleanupCompleter(registry)(THINKS, REQUEST, SIGNAL);
+  assert.equal(completion.stopReason, "error");
+  assert.deepEqual(levels, [undefined]);
+
+  const thrown = scriptedRegistry([{ throws: "network down" }]);
+  await assert.rejects(createCleanupCompleter(thrown.registry)(THINKS, REQUEST, SIGNAL), /network down/);
+  assert.deepEqual(thrown.levels, [undefined]);
+});
+
+test("the retry happens only once", async () => {
+  const { registry, levels } = scriptedRegistry([{ error: "400 no" }, { error: "400 still no" }]);
+  const completion = await createCleanupCompleter(registry)(THINKS, REQUEST, SIGNAL);
+  assert.equal(completion.errorMessage, "400 still no");
+  assert.deepEqual(levels, [undefined, "minimal"]);
+});
+
+test("a model that can't think is not retried, since there is nothing lower to ask for", async () => {
+  const { registry, levels } = scriptedRegistry([{ error: "400 no" }]);
+  const completion = await createCleanupCompleter(registry)({ provider: "p", id: "plain", reasoning: false }, REQUEST, SIGNAL);
+  assert.equal(completion.stopReason, "error");
+  assert.deepEqual(levels, [undefined]);
+});
+
+test("a cancelled request is not retried", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { registry, levels } = scriptedRegistry([{ error: "400 no" }]);
+  await createCleanupCompleter(registry)(THINKS, REQUEST, { signal: controller.signal });
+  assert.deepEqual(levels, [undefined]);
+});
+
+test("a model that rejected off goes straight to minimal on later requests", async () => {
+  const { registry, levels } = scriptedRegistry([{ error: "400 no" }]);
+  const complete = createCleanupCompleter(registry, { rejectedOff: new Set() });
+  await complete(THINKS, REQUEST, SIGNAL);
+  await complete(THINKS, REQUEST, SIGNAL);
+  assert.deepEqual(levels, [undefined, "minimal", "minimal"]);
+});
+
+test("minimal mode always asks for the lowest level, with no failed attempt first", async () => {
+  const { registry, levels } = scriptedRegistry([]);
+  await createCleanupCompleter(registry, { mode: "minimal" })(THINKS, REQUEST, SIGNAL);
+  await createCleanupCompleter(registry, { mode: "minimal" })({ provider: "p", id: "plain", reasoning: false }, REQUEST, SIGNAL);
+  assert.deepEqual(levels, ["minimal", undefined]);
+});
+
+test("a model that always thinks uses its lowest level in either mode", async () => {
+  const always = { provider: "p", id: "always", reasoning: true, thinkingLevelMap: { off: null, minimal: null } };
+  const { registry, levels } = scriptedRegistry([]);
+  await createCleanupCompleter(registry)(always, REQUEST, SIGNAL);
+  await createCleanupCompleter(registry, { mode: "minimal" })(always, REQUEST, SIGNAL);
+  assert.deepEqual(levels, ["low", "low"]);
+});
+
+test("a model that always thinks forces minimal mode, whatever the setting", () => {
+  const always = { reasoning: true, thinkingLevelMap: { off: null } };
+  assert.equal(effectiveCleanupThinking(undefined, always), "minimal");
+  assert.equal(effectiveCleanupThinking("off", always), "minimal");
+});
+
+test("other models keep the chosen mode, defaulting to off", () => {
+  const optional = { reasoning: true, thinkingLevelMap: { off: "none" } };
+  assert.equal(effectiveCleanupThinking(undefined, optional), "off");
+  assert.equal(effectiveCleanupThinking("minimal", optional), "minimal");
+  assert.equal(effectiveCleanupThinking("minimal", { reasoning: false }), "minimal");
+  assert.equal(effectiveCleanupThinking(undefined, undefined), "off");
 });

@@ -73,3 +73,32 @@ test("the default prompt is never written as a custom prompt", () => {
   assert.ok(DEFAULT_CLEANUP_PROMPT.length > 0);
   assert.equal(settingsForModel(MODEL, "/tmp/model", OPTIONS).cleanup.prompt, undefined);
 });
+
+test("thinking defaults to off and is stored only when minimal", async (t) => {
+  const directory = await isolatedSettings(t);
+  assert.equal(settingsForModel(MODEL, "/tmp/model", OPTIONS).cleanup.thinking, undefined);
+
+  await writeSettings(settingsForModel(MODEL, "/tmp/model", {
+    ...OPTIONS,
+    cleanup: { enabled: true, includeConversationContext: false, thinking: "minimal" },
+  }));
+  const onDisk = JSON.parse(await readFile(join(directory, "pi-voice.json"), "utf8"));
+  assert.equal(onDisk.cleanup.thinking, "minimal");
+  assert.equal((await readSettings()).settings?.cleanup.thinking, "minimal");
+
+  await writeSettings(settingsForModel(MODEL, "/tmp/model", {
+    ...OPTIONS,
+    cleanup: { enabled: true, includeConversationContext: false },
+  }));
+  assert.equal("thinking" in JSON.parse(await readFile(join(directory, "pi-voice.json"), "utf8")).cleanup, false);
+});
+
+test("an unknown thinking value reads as off", async (t) => {
+  const directory = await isolatedSettings(t);
+  const base = settingsForModel(MODEL, "/tmp/model", OPTIONS);
+  await writeFile(join(directory, "pi-voice.json"), JSON.stringify({
+    ...base,
+    cleanup: { enabled: true, thinking: "high" },
+  }), "utf8");
+  assert.deepEqual((await readSettings()).settings?.cleanup, { enabled: true, includeConversationContext: false });
+});

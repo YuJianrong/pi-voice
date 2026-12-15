@@ -35,6 +35,7 @@ Off by default. When on, each dictation's raw transcript is sent to an LLM once 
 
 - **Enabled**: turn cleanup on or off.
 - **Model**: use the session model (default) or any authenticated model. If the chosen model is no longer available, the session model is used and you're warned once.
+- **Thinking**: `off` (default) asks the model not to think; `minimal` always uses the model's lowest thinking level. Models that can't turn thinking off use their lowest level either way. If a provider rejects "off" with a 400 error, the request is retried once at the lowest level and that model keeps using it until Pi restarts.
 - **Prompt**: edit the instructions in a multi-line editor. Reset restores the built-in prompt; only a customized prompt is saved.
 - **Working folder**: the name of the current folder (not its full path) is always sent as a reference, so names and terms such as "pi" are spelled the way the project does.
 - **Conversation context**: when on, the most recent user and assistant messages (up to about 2000 characters) are sent as reference for names and terms.

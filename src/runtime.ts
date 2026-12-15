@@ -80,6 +80,8 @@ export function createPiVoiceRuntime(
   /** Set while the cleanup request is in flight; Esc aborts it and pastes the raw transcript. */
   let cleanupAbort: AbortController | undefined;
   let cleanupFallbackWarned = false;
+  /** Cleanup models that rejected "thinking off"; they are asked for minimal thinking from then on. */
+  const cleanupRejectedOff = new Set<string>();
   let audioModulePromise: Promise<typeof import("./audio.js")> | undefined;
   let visualizerModulePromise: Promise<typeof import("./visualizer.js")> | undefined;
   const voiceActivity = new VoiceActivityDetection();
@@ -327,7 +329,7 @@ export function createPiVoiceRuntime(
         transcript: raw,
         context: context || undefined,
         folder: basename(ctx.cwd),
-        complete: createCleanupCompleter(ctx.modelRegistry),
+        complete: createCleanupCompleter(ctx.modelRegistry, { mode: cleanup.thinking ?? "off", rejectedOff: cleanupRejectedOff }),
         signal: cleanupAbort.signal,
       });
     } finally {

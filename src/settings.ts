@@ -8,7 +8,7 @@ import {
 import { autoLanguagePolicy } from "./language-detection-policy.js";
 import { normalizeShortcut } from "./shortcut-core.js";
 import { legacySettingsPath, settingsPath } from "./settings-path.js";
-import type { ModelRef } from "./transcript-cleanup.js";
+import type { CleanupThinking, ModelRef } from "./transcript-cleanup.js";
 
 const SETTINGS_VERSION = 1;
 
@@ -41,6 +41,8 @@ export type CleanupSettings = {
   /** Absent means the session model. */
   model?: ModelRef;
   includeConversationContext: boolean;
+  /** Only stored when "minimal"; absent means "off" (no thinking). */
+  thinking?: CleanupThinking;
 };
 
 export const DEFAULT_CLEANUP: CleanupSettings = { enabled: false, includeConversationContext: false };
@@ -149,6 +151,7 @@ function validateCleanup(value: unknown): CleanupSettings {
     ...(prompt !== undefined ? { prompt } : {}),
     ...(model ? { model } : {}),
     includeConversationContext: value.includeConversationContext === true,
+    ...(value.thinking === "minimal" ? { thinking: "minimal" as const } : {}),
   };
 }
 

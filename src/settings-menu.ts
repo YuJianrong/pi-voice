@@ -29,7 +29,13 @@ import {
   type TranscriptionLanguage,
 } from "./settings.js";
 import { displayShortcut } from "./shortcut-core.js";
-import { DEFAULT_CLEANUP_PROMPT, requiresThinking } from "./transcript-cleanup.js";
+import {
+  DEFAULT_CLEANUP_PROMPT,
+  effectiveCleanupThinking,
+  requiresThinking,
+  selectCleanupModel,
+  type CleanupThinking,
+} from "./transcript-cleanup.js";
 import { createShortcutPicker } from "./shortcuts.js";
 import {
   padToWidth,
@@ -52,7 +58,7 @@ type SettingsAction =
   | "microphone"
   | "shortcut";
 
-type CleanupAction = "enabled" | "model" | "prompt" | "reset-prompt" | "context";
+type CleanupAction = "enabled" | "model" | "thinking" | "prompt" | "reset-prompt" | "context";
 
 type SettingsHomeChoice = SingleSelectChoice<SettingsAction> & {
   summary: string;
@@ -118,7 +124,10 @@ function cleanupSummary(cleanup: CleanupSettings): string {
   return cleanup.model ? `On · ${cleanup.model.id}` : "On · session model";
 }
 
-function cleanupChoices(cleanup: CleanupSettings): SingleSelectChoice<CleanupAction>[] {
+function cleanupChoices(
+  cleanup: CleanupSettings,
+  thinking: { mode: CleanupThinking; locked: boolean },
+): SingleSelectChoice<CleanupAction>[] {
   return [
     {
       value: "enabled",
@@ -129,6 +138,11 @@ function cleanupChoices(cleanup: CleanupSettings): SingleSelectChoice<CleanupAct
       value: "model",
       label: `Model  ${cleanup.model ? cleanup.model.id : "session model"}`,
       description: "Model used for cleanup, or the session model",
+    },
+    {
+      value: "thinking",
+      label: `Thinking  ${thinking.mode}`,
+      description: thinking.locked ? "This model always thinks" : "No thinking, or the lowest level",
     },
     {
       value: "prompt",
@@ -395,12 +409,18 @@ async function chooseCleanupModel(
 async function editCleanup(ctx: ExtensionContext, configured: TranscribeSettings): Promise<void> {
   while (true) {
     const cleanup = configured.cleanup;
+    // Same model the runtime would use, so the row matches what a dictation does.
+    const model = selectCleanupModel(cleanup.model, ctx.modelRegistry.getAvailable(), ctx.model).model;
+    const thinking = {
+      mode: effectiveCleanupThinking(cleanup.thinking, model),
+      locked: model !== undefined && requiresThinking(model),
+    };
     const action = await ctx.ui.custom<CleanupAction | undefined>((tui, theme, keybindings, done) =>
       new SingleSelectPicker(
         tui,
         theme,
         keybindings,
-        cleanupChoices(cleanup),
+        cleanupChoices(cleanup, thinking),
         undefined,
         { title: "Transcript cleanup", cancelLabel: "back" },
         done,
@@ -416,6 +436,18 @@ async function editCleanup(ctx: ExtensionContext, configured: TranscribeSettings
       if (model === undefined) continue;
       const next = model === "session" ? undefined : model;
       await saveCleanup(ctx, configured, { ...withoutKey(cleanup, "model"), ...(next ? { model: next } : {}) }, "Cleanup model saved");
+    } else if (action === "thinking") {
+      if (thinking.locked) {
+        ctx.ui.notify("This model always thinks, so cleanup uses its lowest level", "info");
+        continue;
+      }
+      const minimal = cleanup.thinking !== "minimal";
+      await saveCleanup(
+        ctx,
+        configured,
+        minimal ? { ...cleanup, thinking: "minimal" } : withoutKey(cleanup, "thinking"),
+        `Cleanup thinking ${minimal ? "minimal" : "off"}`,
+      );
     } else if (action === "prompt") {
       const edited = await ctx.ui.editor("Cleanup prompt", cleanup.prompt ?? DEFAULT_CLEANUP_PROMPT);
       if (edited === undefined || edited.trim() === "") continue;

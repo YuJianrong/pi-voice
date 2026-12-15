@@ -38,19 +38,27 @@ export type ThinkingCapable = {
 };
 
 /**
- * The thinking level to request for cleanup: `undefined` (thinking off) when
- * the model can run without thinking, otherwise the lowest level it accepts.
- * Mirrors pi-ai's supported-level rules: a level mapped to null is
- * unsupported, and xhigh/max are supported only when explicitly mapped.
+ * The lowest thinking level the model accepts, whether or not it could run
+ * without thinking; `undefined` for a model that can't think at all. Mirrors
+ * pi-ai's supported-level rules: a level mapped to null is unsupported, and
+ * xhigh/max are supported only when explicitly mapped.
  */
-export function lowestThinkingLevel(model: ThinkingCapable): ThinkingLevel | undefined {
-  if (!requiresThinking(model)) return undefined;
+export function minimalThinkingLevel(model: ThinkingCapable): ThinkingLevel | undefined {
+  if (model.reasoning !== true) return undefined;
   const map = model.thinkingLevelMap;
   return THINKING_LEVELS.find((level) => {
     const mapped = map?.[level];
     if (mapped === null) return false;
     return level === "xhigh" || level === "max" ? mapped !== undefined : true;
   });
+}
+
+/**
+ * The level a model is forced to think at: `undefined` when it can run without
+ * thinking, otherwise the lowest level it accepts.
+ */
+export function lowestThinkingLevel(model: ThinkingCapable): ThinkingLevel | undefined {
+  return requiresThinking(model) ? minimalThinkingLevel(model) : undefined;
 }
 
 export type CleanupRequest = { systemPrompt: string; userText: string };
@@ -147,18 +155,68 @@ export type SimpleStreamRegistry<M> = {
   ): { result(): Promise<CleanupCompletion> };
 };
 
+/** How cleanup asks the model to think: "off" asks for none, "minimal" for the lowest level. */
+export type CleanupThinking = "off" | "minimal";
+
+/** The mode cleanup actually runs in: a model that always thinks can only run at its lowest level. */
+export function effectiveCleanupThinking(
+  mode: CleanupThinking | undefined,
+  model: ThinkingCapable | undefined,
+): CleanupThinking {
+  return model !== undefined && requiresThinking(model) ? "minimal" : (mode ?? "off");
+}
+
+type CleanupCompleterOptions = {
+  mode?: CleanupThinking;
+  /** Models that refused "thinking off"; they go straight to minimal. Share one set to remember across calls. */
+  rejectedOff?: Set<string>;
+};
+
+/** A provider rejected the request itself (HTTP 400), as opposed to timing out or being cancelled. */
+function isBadRequest(message: string | undefined): boolean {
+  return message !== undefined && /\b400\b/.test(message);
+}
+
 /**
- * Sends cleanup requests with thinking off, or at the lowest level for models
- * that can't turn it off, so the provider's own default never applies.
+ * Sends cleanup requests with thinking off (or at the lowest level in
+ * "minimal" mode, and for models that can't turn it off). Some providers reject
+ * "off" with a 400; the request is then retried once at the lowest level, and
+ * the model is remembered so later requests skip the failing attempt.
  */
-export function createCleanupCompleter<M extends ThinkingCapable>(
+export function createCleanupCompleter<M extends ThinkingCapable & { provider?: string; id?: string }>(
   registry: SimpleStreamRegistry<M>,
+  { mode = "off", rejectedOff = new Set<string>() }: CleanupCompleterOptions = {},
 ): CleanupCompleter<M> {
-  return (model, request, options) => {
-    const reasoning = lowestThinkingLevel(model);
-    return registry
-      .streamSimple(model, request, { signal: options.signal, ...(reasoning ? { reasoning } : {}) })
-      .result();
+  return async (model, request, options) => {
+    const attempt = (reasoning: ThinkingLevel | undefined) =>
+      registry
+        .streamSimple(model, request, { signal: options.signal, ...(reasoning ? { reasoning } : {}) })
+        .result();
+
+    const key = `${model.provider}/${model.id}`;
+    const minimal = minimalThinkingLevel(model);
+    const forced = lowestThinkingLevel(model);
+    const first = forced ?? (mode === "minimal" || rejectedOff.has(key) ? minimal : undefined);
+    // Only a request that asked for "off" has a lower level to fall back to.
+    const canRetry = first === undefined && minimal !== undefined;
+
+    const retry = () => {
+      rejectedOff.add(key);
+      return attempt(minimal);
+    };
+    let completion: CleanupCompletion;
+    try {
+      completion = await attempt(first);
+    } catch (error) {
+      if (canRetry && !options.signal.aborted && isBadRequest(error instanceof Error ? error.message : String(error))) {
+        return retry();
+      }
+      throw error;
+    }
+    if (canRetry && !options.signal.aborted && completion.stopReason === "error" && isBadRequest(completion.errorMessage)) {
+      return retry();
+    }
+    return completion;
   };
 }
 
