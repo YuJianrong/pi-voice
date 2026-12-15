@@ -17,6 +17,7 @@ import type { CleanupSettings, TranscribeSettings } from "./settings.js";
 import {
   cleanTranscript,
   conversationContext,
+  createCleanupCompleter,
   DEFAULT_CLEANUP_PROMPT,
   selectCleanupModel,
   type CleanupOutcome,
@@ -326,7 +327,7 @@ export function createPiVoiceRuntime(
         transcript: raw,
         context: context || undefined,
         folder: basename(ctx.cwd),
-        complete: (selected, request, options) => ctx.modelRegistry.complete(selected, request, options),
+        complete: createCleanupCompleter(ctx.modelRegistry),
         signal: cleanupAbort.signal,
       });
     } finally {

@@ -4,10 +4,13 @@ import {
   buildCleanupRequest,
   cleanTranscript,
   conversationContext,
+  createCleanupCompleter,
   DEFAULT_CLEANUP_PROMPT,
+  lowestThinkingLevel,
   requiresThinking,
   selectCleanupModel,
   type CleanupCompleter,
+  type ThinkingCapable,
 } from "../src/transcript-cleanup.js";
 
 const CONTEXT_HEADER = "Conversation context (reference only, for terms and names):";
@@ -166,4 +169,65 @@ test("requiresThinking is true only for reasoning models that disable the off le
   assert.equal(requiresThinking({ reasoning: true, thinkingLevelMap: {} }), false);
   assert.equal(requiresThinking({ reasoning: true }), false);
   assert.equal(requiresThinking({ reasoning: false, thinkingLevelMap: { off: null } }), false);
+});
+
+test("a model that can run without thinking is sent no thinking level", () => {
+  assert.equal(lowestThinkingLevel({ reasoning: false }), undefined);
+  assert.equal(lowestThinkingLevel({ reasoning: true }), undefined);
+  assert.equal(lowestThinkingLevel({ reasoning: true, thinkingLevelMap: { off: "none" } }), undefined);
+});
+
+test("a model that always thinks gets the lowest level it supports", () => {
+  assert.equal(lowestThinkingLevel({ reasoning: true, thinkingLevelMap: { off: null } }), "minimal");
+  assert.equal(lowestThinkingLevel({ reasoning: true, thinkingLevelMap: { off: null, minimal: null } }), "low");
+  assert.equal(
+    lowestThinkingLevel({ reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: "medium" } }),
+    "medium",
+  );
+  assert.equal(
+    lowestThinkingLevel({
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: "xhigh" },
+    }),
+    "xhigh",
+  );
+});
+
+test("xhigh and max count as supported only when the model maps them", () => {
+  assert.equal(
+    lowestThinkingLevel({
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null },
+    }),
+    undefined,
+  );
+});
+
+function recordingRegistry() {
+  const calls: { model: unknown; options: { signal: AbortSignal; reasoning?: string } }[] = [];
+  const registry = {
+    streamSimple(model: ThinkingCapable, _request: unknown, options: { signal: AbortSignal; reasoning?: string }) {
+      calls.push({ model, options });
+      return { result: async () => ({ content: [{ type: "text", text: "ok" }] }) };
+    },
+  };
+  return { registry, calls };
+}
+
+const REQUEST = { systemPrompt: "P", messages: [{ role: "user" as const, content: "x", timestamp: 0 }] };
+
+test("the cleanup completer omits the thinking level for a model that can run without thinking", async () => {
+  const { registry, calls } = recordingRegistry();
+  const signal = new AbortController().signal;
+  const completion = await createCleanupCompleter(registry)({ reasoning: true, thinkingLevelMap: { off: "none" } }, REQUEST, { signal });
+  assert.equal(completion.content[0]?.text, "ok");
+  assert.deepEqual(Object.keys(calls[0]!.options).sort(), ["signal"]);
+  assert.equal(calls[0]!.options.signal, signal);
+});
+
+test("the cleanup completer requests the lowest level for a model that always thinks", async () => {
+  const { registry, calls } = recordingRegistry();
+  const signal = new AbortController().signal;
+  await createCleanupCompleter(registry)({ reasoning: true, thinkingLevelMap: { off: null, minimal: null } }, REQUEST, { signal });
+  assert.equal(calls[0]!.options.reasoning, "low");
 });

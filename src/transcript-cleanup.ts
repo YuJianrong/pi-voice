@@ -24,8 +24,33 @@ export type ModelRef = { provider: string; id: string };
  * True when the model always thinks and offers no "off" level: it reasons and
  * its thinking level map explicitly disables "off".
  */
-export function requiresThinking(model: { reasoning?: boolean; thinkingLevelMap?: { off?: string | null } }): boolean {
+export function requiresThinking(model: ThinkingCapable): boolean {
   return model.reasoning === true && model.thinkingLevelMap?.off === null;
+}
+
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** The parts of a model that decide which thinking levels it accepts. */
+export type ThinkingCapable = {
+  reasoning?: boolean;
+  thinkingLevelMap?: { off?: string | null } & Partial<Record<ThinkingLevel, string | null>>;
+};
+
+/**
+ * The thinking level to request for cleanup: `undefined` (thinking off) when
+ * the model can run without thinking, otherwise the lowest level it accepts.
+ * Mirrors pi-ai's supported-level rules: a level mapped to null is
+ * unsupported, and xhigh/max are supported only when explicitly mapped.
+ */
+export function lowestThinkingLevel(model: ThinkingCapable): ThinkingLevel | undefined {
+  if (!requiresThinking(model)) return undefined;
+  const map = model.thinkingLevelMap;
+  return THINKING_LEVELS.find((level) => {
+    const mapped = map?.[level];
+    if (mapped === null) return false;
+    return level === "xhigh" || level === "max" ? mapped !== undefined : true;
+  });
 }
 
 export type CleanupRequest = { systemPrompt: string; userText: string };
@@ -110,6 +135,32 @@ export type CleanupCompleter<M> = (
   request: { systemPrompt: string; messages: { role: "user"; content: string; timestamp: number }[] },
   options: { signal: AbortSignal },
 ) => Promise<CleanupCompletion>;
+
+type SimpleRequest = Parameters<CleanupCompleter<unknown>>[1];
+
+/** The slice of pi's model registry used for cleanup requests. */
+export type SimpleStreamRegistry<M> = {
+  streamSimple(
+    model: M,
+    request: SimpleRequest,
+    options: { signal: AbortSignal; reasoning?: ThinkingLevel },
+  ): { result(): Promise<CleanupCompletion> };
+};
+
+/**
+ * Sends cleanup requests with thinking off, or at the lowest level for models
+ * that can't turn it off, so the provider's own default never applies.
+ */
+export function createCleanupCompleter<M extends ThinkingCapable>(
+  registry: SimpleStreamRegistry<M>,
+): CleanupCompleter<M> {
+  return (model, request, options) => {
+    const reasoning = lowestThinkingLevel(model);
+    return registry
+      .streamSimple(model, request, { signal: options.signal, ...(reasoning ? { reasoning } : {}) })
+      .result();
+  };
+}
 
 export type CleanupOutcome =
   | { status: "cleaned"; text: string }
